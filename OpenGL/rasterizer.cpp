@@ -28,23 +28,27 @@ constexpr int kSphereRings = 24;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kWindowAspect = 1200.0f / 800.0f;
 
-struct Vertex {
+struct Vertex
+{
   glm::vec3 position;
   glm::vec3 normal;
   glm::vec3 diffuse;
   glm::vec3 specular;
   float shininess;
   float blinnPhong;
+  glm::vec2 texcoord;
 };
 
-struct Material {
+struct Material
+{
   glm::vec3 diffuse{ 0.8f };
   glm::vec3 specular{ 0.0f };
   float shininess = 32.0f;
   float blinnPhong = 0.0f;
 };
 
-struct Camera {
+struct Camera
+{
   glm::vec3 position{ 0.0f };
   float yaw = -90.0f;
   float pitch = 0.0f;
@@ -66,10 +70,12 @@ struct Camera {
   }
 };
 
-struct RasterScene {
+struct RasterScene
+{
   std::vector<Vertex> vertices;
   std::vector<glm::vec3> lightPositions;
   std::vector<glm::vec3> lightIntensities;
+  std::unordered_map<std::string, std::string> textures;
   glm::vec3 background{ 0.04f, 0.05f, 0.08f };
   Camera camera;
   bool hasCamera = false;
@@ -80,7 +86,8 @@ glm::vec3 toGlm(const ISceneLoader::vec &value)
   return { value.x, value.y, value.z };
 }
 
-class RasterSceneLoader final : public ISceneLoader {
+class RasterSceneLoader final : public ISceneLoader
+{
 public:
   explicit RasterSceneLoader(RasterScene &scene) : scene_(scene) {}
 
@@ -102,15 +109,12 @@ public:
     }
   }
 
-  void addCamera(const std::string &, const std::string &type,
-                 const vec &position, const vec &viewDirection,
-                 float focalLength, float imagePlaneWidth) override
+  void addCamera(const std::string &, const std::string &type, const vec &position, const vec &viewDirection, float focalLength, float imagePlaneWidth) override
   {
     if (type != "perspective" && type != "perspective_camera") {
       throw std::runtime_error("Unsupported camera type: " + type);
     }
-    if (focalLength <= 0.0f || imagePlaneWidth <= 0.0f ||
-        (viewDirection.x == 0.0f && viewDirection.y == 0.0f && viewDirection.z == 0.0f)) {
+    if (focalLength <= 0.0f || imagePlaneWidth <= 0.0f || (viewDirection.x == 0.0f && viewDirection.y == 0.0f && viewDirection.z == 0.0f)) {
       throw std::runtime_error("Camera dimensions and view direction must be nonzero.");
     }
     scene_.camera.position = toGlm(position);
@@ -132,12 +136,9 @@ public:
     scene_.lightIntensities.push_back(toGlm(intensity));
   }
 
-  void addAreaLight(const vec &position, const vec &color, const vec &,
-                    float width, float length) override
+  void addAreaLight(const vec &position, const vec &color, const vec &, float width, float length) override
   {
-    addPointLight(position, { color.x * width * length,
-                              color.y * width * length,
-                              color.z * width * length });
+    addPointLight(position, { color.x * width * length, color.y * width * length, color.z * width * length });
     std::cerr << "Warning: area light approximated as a point light.\n";
   }
 
@@ -164,8 +165,7 @@ public:
   {
     const auto material = materials_.find(shape.shaderNameReference);
     if (material == materials_.end()) {
-      throw std::runtime_error("Shape '" + shape.name + "' references unknown shader '" +
-                               shape.shaderNameReference + "'.");
+      throw std::runtime_error("Shape '" + shape.name + "' references unknown shader '" + shape.shaderNameReference + "'.");
     }
     if (shape.type == "sphere") {
       addSphere(shape, material->second);
@@ -180,11 +180,12 @@ public:
     }
   }
 
-  void addTexture(const std::string &type, const std::string &name,
-                  const std::string &source) override
+  void addTexture(const std::string &type, const std::string &name, const std::string &source) override
   {
-    std::cerr << "Warning: texture '" << name << "' (" << type
-              << ") is not supported; ignoring '" << source << "'.\n";
+    if (type != "texture" && type != "Texture" && type != "image") {
+      std::cerr << "Warning: unsupported texture type '" << type << "'.\n";
+    }
+    if (!source.empty()) scene_.textures[name] = source;
   }
 
 private:
@@ -207,8 +208,12 @@ private:
     return glm::normalize(transformed);
   }
 
-  void appendTriangle(const ShapeDesc &shape, const Material &material,
-                      const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c)
+  void appendTriangle(const ShapeDesc &shape, const Material &material, const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c)
+  {
+    appendTriangle(shape, material, a, b, c, glm::vec2(0.0f, 0.0f), glm::vec2(1.0f, 0.0f), glm::vec2(0.0f, 1.0f));
+  }
+
+  void appendTriangle(const ShapeDesc &shape, const Material &material, const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c, const glm::vec2 &uv0, const glm::vec2 &uv1, const glm::vec2 &uv2)
   {
     const glm::vec3 p0 = transformPoint(shape, a);
     const glm::vec3 p1 = transformPoint(shape, b);
@@ -216,14 +221,14 @@ private:
     const glm::vec3 crossProduct = glm::cross(p1 - p0, p2 - p0);
     if (glm::dot(crossProduct, crossProduct) < 1e-16f) return;
     const glm::vec3 normal = glm::normalize(crossProduct);
-    for (const glm::vec3 &position : { p0, p1, p2 }) {
-      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular,
-                                  material.shininess, material.blinnPhong });
+    const glm::vec2 texcoords[3] = { uv0, uv1, uv2 };
+    for (size_t index = 0; index < 3; ++index) {
+      const glm::vec3 position = index == 0 ? p0 : (index == 1 ? p1 : p2);
+      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index] });
     }
   }
 
-  void addTriangle(const ShapeDesc &shape, const Material &material,
-                   const vec &a, const vec &b, const vec &c)
+  void addTriangle(const ShapeDesc &shape, const Material &material, const vec &a, const vec &b, const vec &c)
   {
     appendTriangle(shape, material, toGlm(a), toGlm(b), toGlm(c));
   }
@@ -238,9 +243,7 @@ private:
         const float phi0 = 2.0f * kPi * static_cast<float>(segment) / kSphereSegments;
         const float phi1 = 2.0f * kPi * static_cast<float>(segment + 1) / kSphereSegments;
         const auto point = [=](float theta, float phi) {
-          return toGlm(shape.center) + radius * glm::vec3(
-            std::sin(theta) * std::cos(phi), std::cos(theta),
-            std::sin(theta) * std::sin(phi));
+          return toGlm(shape.center) + radius * glm::vec3(std::sin(theta) * std::cos(phi), std::cos(theta), std::sin(theta) * std::sin(phi));
         };
         const glm::vec3 p00 = point(theta0, phi0);
         const glm::vec3 p01 = point(theta0, phi1);
@@ -252,15 +255,17 @@ private:
     }
   }
 
-  void appendSphereTriangle(const ShapeDesc &shape, const Material &material,
-                            const glm::vec3 &a, const glm::vec3 &b,
-                            const glm::vec3 &c, float radius)
+  void appendSphereTriangle(const ShapeDesc &shape, const Material &material, const glm::vec3 &a, const glm::vec3 &b, const glm::vec3 &c, float radius)
   {
-    for (const glm::vec3 &point : { a, b, c }) {
+    const glm::vec3 points[3] = { a, b, c };
+    const glm::vec2 texcoords[3] = {
+      { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }
+    };
+    for (size_t index = 0; index < 3; ++index) {
+      const glm::vec3 &point = points[index];
       const glm::vec3 position = transformPoint(shape, point);
       const glm::vec3 normal = transformNormal(shape, (point - toGlm(shape.center)) / radius);
-      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular,
-                                  material.shininess, material.blinnPhong });
+      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index] });
     }
   }
 
@@ -269,18 +274,21 @@ private:
     const glm::vec3 minimum = toGlm(shape.minPt);
     const glm::vec3 maximum = toGlm(shape.maxPt);
     const glm::vec3 corners[8] = {
-      { minimum.x, minimum.y, minimum.z }, { maximum.x, minimum.y, minimum.z },
-      { maximum.x, maximum.y, minimum.z }, { minimum.x, maximum.y, minimum.z },
-      { minimum.x, minimum.y, maximum.z }, { maximum.x, minimum.y, maximum.z },
-      { maximum.x, maximum.y, maximum.z }, { minimum.x, maximum.y, maximum.z }
+      { minimum.x, minimum.y, minimum.z }, { maximum.x, minimum.y, minimum.z }, { maximum.x, maximum.y, minimum.z }, { minimum.x, maximum.y, minimum.z }, { minimum.x, minimum.y, maximum.z }, { maximum.x, minimum.y, maximum.z }, { maximum.x, maximum.y, maximum.z }, { minimum.x, maximum.y, maximum.z }
     };
     const int faces[12][3] = {
-      { 0, 2, 1 }, { 0, 3, 2 }, { 4, 5, 6 }, { 4, 6, 7 },
-      { 0, 1, 5 }, { 0, 5, 4 }, { 3, 7, 6 }, { 3, 6, 2 },
-      { 0, 4, 7 }, { 0, 7, 3 }, { 1, 2, 6 }, { 1, 6, 5 }
+      { 0, 2, 1 }, { 0, 3, 2 }, { 4, 5, 6 }, { 4, 6, 7 }, { 0, 1, 5 }, { 0, 5, 4 }, { 3, 7, 6 }, { 3, 6, 2 }, { 0, 4, 7 }, { 0, 7, 3 }, { 1, 2, 6 }, { 1, 6, 5 }
     };
-    for (const auto &face : faces) {
-      appendTriangle(shape, material, corners[face[0]], corners[face[1]], corners[face[2]]);
+    const glm::vec2 quadrants[4][3] = {
+      { { 0.0f, 0.5f }, { 0.5f, 0.5f }, { 0.5f, 1.0f } },
+      { { 0.5f, 0.5f }, { 1.0f, 0.5f }, { 1.0f, 1.0f } },
+      { { 0.0f, 0.0f }, { 0.5f, 0.0f }, { 0.5f, 0.5f } },
+      { { 0.5f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 0.5f } }
+    };
+    for (size_t faceIndex = 0; faceIndex < 12; ++faceIndex) {
+      const auto &face = faces[faceIndex];
+      const glm::vec2 *uv = quadrants[faceIndex % 4];
+      appendTriangle(shape, material, corners[face[0]], corners[face[1]], corners[face[2]], uv[0], uv[1], uv[2]);
     }
   }
 
@@ -288,8 +296,7 @@ private:
   {
     ModelOBJ mesh;
     if (shape.meshFilePath.empty() || !mesh.import(shape.meshFilePath.c_str(), true)) {
-      throw std::runtime_error("Unable to load mesh for shape '" + shape.name +
-                               "': " + shape.meshFilePath);
+      throw std::runtime_error("Unable to load mesh for shape '" + shape.name + "': " + shape.meshFilePath);
     }
     if (mesh.getNumberOfIndices() == 0) {
       throw std::runtime_error("Mesh has no triangles: " + shape.meshFilePath);
@@ -299,8 +306,7 @@ private:
       const auto &a = mesh.getVertex(indices[index]).position;
       const auto &b = mesh.getVertex(indices[index + 1]).position;
       const auto &c = mesh.getVertex(indices[index + 2]).position;
-      appendTriangle(shape, material, { a[0], a[1], a[2] },
-                     { b[0], b[1], b[2] }, { c[0], c[1], c[2] });
+      appendTriangle(shape, material, { a[0], a[1], a[2] }, { b[0], b[1], b[2] }, { c[0], c[1], c[2] });
     }
   }
 
@@ -369,7 +375,8 @@ void framebufferSizeCallback(GLFWwindow *, int width, int height)
   glViewport(0, 0, width, height);
 }
 
-struct MouseState {
+struct MouseState
+{
   bool first = true;
   double lastX = 0.0;
   double lastY = 0.0;
@@ -392,17 +399,82 @@ void mouseCallback(GLFWwindow *window, double x, double y)
   constexpr float sensitivity = 0.12f;
   state->camera->yaw += xOffset * sensitivity;
   state->camera->pitch = std::clamp(state->camera->pitch + yOffset * sensitivity,
-                                    -89.0f, 89.0f);
+    -89.0f,
+    89.0f);
 }
 
-void setVec3Array(GLuint program, const char *name,
-                  const std::vector<glm::vec3> &values)
+void setVec3Array(GLuint program, const char *name, const std::vector<glm::vec3> &values)
 {
   for (size_t index = 0; index < values.size(); ++index) {
     const std::string uniformName = std::string(name) + "[" + std::to_string(index) + "]";
-    glUniform3fv(glGetUniformLocation(program, uniformName.c_str()), 1,
-                 glm::value_ptr(values[index]));
+    glUniform3fv(glGetUniformLocation(program, uniformName.c_str()), 1, glm::value_ptr(values[index]));
   }
+}
+
+GLuint loadTexture(const RasterScene &scene)
+{
+  std::string filename;
+  if (!scene.textures.empty()) filename = scene.textures.begin()->second;
+
+  const std::string assetDirectory = OPENGL_ASSET_DIR;
+  std::string candidates;
+  if (!filename.empty()) {
+    candidates = filename;
+  }
+
+  std::string resolved;
+  if (!candidates.empty()) {
+    try {
+      png::image<png::rgb_pixel> image(candidates);
+      resolved = candidates;
+    } catch (...) {
+      resolved = assetDirectory + "/" + candidates;
+    }
+  } else {
+    resolved = assetDirectory + "/triangle-screenshot.png";
+  }
+
+  png::image<png::rgb_pixel> image;
+  bool loaded = false;
+  try {
+    image.read(resolved);
+    loaded = image.get_width() > 0 && image.get_height() > 0;
+  } catch (...) {
+    loaded = false;
+  }
+
+  GLuint texture = 0;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+
+  if (loaded) {
+    const size_t width = image.get_width();
+    const size_t height = image.get_height();
+    std::vector<float> texData(width * height * 3);
+    size_t index = 0;
+    for (size_t row = 0; row < height; ++row) {
+      const size_t sourceRow = height - row - 1;
+      for (size_t column = 0; column < width; ++column) {
+        const png::rgb_pixel pixel = image[sourceRow][column];
+        texData[index++] = pixel.red / 255.0f;
+        texData[index++] = pixel.green / 255.0f;
+        texData[index++] = pixel.blue / 255.0f;
+      }
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, static_cast<GLsizei>(width), static_cast<GLsizei>(height), 0, GL_RGB, GL_FLOAT, texData.data());
+    std::cout << "Loaded texture: " << resolved << "\n";
+  } else {
+    const unsigned char whitePixel[3] = { 255, 255, 255 };
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, 1, 1, 0, GL_RGB, GL_UNSIGNED_BYTE, whitePixel);
+    std::cout << "Texture not found; using a 1x1 white texture.\n";
+  }
+
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  return texture;
 }
 
 int run(const std::string &sceneFile, bool validateOnly)
@@ -451,40 +523,38 @@ int run(const std::string &sceneFile, bool validateOnly)
   glCullFace(GL_BACK);
   glFrontFace(GL_CCW);
 
-  GLuint program = 0, vao = 0, vbo = 0;
+  GLuint program = 0, vao = 0, vbo = 0, texture = 0;
   try {
     program = createProgram();
     glGenVertexArrays(1, &vao);
     glGenBuffers(1, &vbo);
     glBindVertexArray(vao);
     glBindBuffer(GL_ARRAY_BUFFER, vbo);
-    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(scene.vertices.size() * sizeof(Vertex)),
-                 scene.vertices.data(), GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, static_cast<GLsizeiptr>(scene.vertices.size() * sizeof(Vertex)), scene.vertices.data(), GL_STATIC_DRAW);
     const GLsizei stride = static_cast<GLsizei>(sizeof(Vertex));
     glEnableVertexAttribArray(0);
-    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, position)));
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, position)));
     glEnableVertexAttribArray(1);
-    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, normal)));
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, normal)));
     glEnableVertexAttribArray(2);
-    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, diffuse)));
+    glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, diffuse)));
     glEnableVertexAttribArray(3);
-    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, specular)));
+    glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, specular)));
     glEnableVertexAttribArray(4);
-    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, shininess)));
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, shininess)));
     glEnableVertexAttribArray(5);
-    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, stride,
-                          reinterpret_cast<void *>(offsetof(Vertex, blinnPhong)));
+    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, blinnPhong)));
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, texcoord)));
     glBindVertexArray(0);
+
+    texture = loadTexture(scene);
 
     const GLint cameraLocation = glGetUniformLocation(program, "cameraPosition");
     const GLint lightCountLocation = glGetUniformLocation(program, "lightCount");
     const GLint viewMatrixLocation = glGetUniformLocation(program, "viewMatrix");
     const GLint projectionMatrixLocation = glGetUniformLocation(program, "projectionMatrix");
+    const GLint textureLocation = glGetUniformLocation(program, "diffuseTexture");
 
     double previousTime = glfwGetTime();
     bool screenshotWasPressed = false;
@@ -521,6 +591,9 @@ int run(const std::string &sceneFile, bool validateOnly)
       glUniform1i(lightCountLocation, static_cast<GLint>(scene.lightPositions.size()));
       setVec3Array(program, "lightPositions", scene.lightPositions);
       setVec3Array(program, "lightIntensities", scene.lightIntensities);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_2D, texture);
+      glUniform1i(textureLocation, 0);
       glBindVertexArray(vao);
       glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(scene.vertices.size()));
       glBindVertexArray(0);
@@ -548,6 +621,7 @@ int run(const std::string &sceneFile, bool validateOnly)
       glfwPollEvents();
     }
   } catch (...) {
+    if (texture) glDeleteTextures(1, &texture);
     if (vbo) glDeleteBuffers(1, &vbo);
     if (vao) glDeleteVertexArrays(1, &vao);
     if (program) glDeleteProgram(program);
@@ -555,6 +629,7 @@ int run(const std::string &sceneFile, bool validateOnly)
     glfwTerminate();
     throw;
   }
+  if (texture) glDeleteTextures(1, &texture);
   glDeleteBuffers(1, &vbo);
   glDeleteVertexArrays(1, &vao);
   glDeleteProgram(program);
@@ -562,7 +637,7 @@ int run(const std::string &sceneFile, bool validateOnly)
   glfwTerminate();
   return 0;
 }
-} // namespace
+}// namespace
 
 int main(int argc, char **argv)
 {

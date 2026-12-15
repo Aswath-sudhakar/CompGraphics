@@ -6,6 +6,7 @@ layout(location = 2) in vec3 vertexDiffuse;
 layout(location = 3) in vec3 vertexSpecular;
 layout(location = 4) in float vertexShininess;
 layout(location = 5) in float vertexBlinnPhong;
+layout(location = 6) in vec2 vertexTexcoord;
 
 uniform mat4 viewMatrix;
 uniform mat4 projectionMatrix;
@@ -16,6 +17,7 @@ out vec3 diffuseColor;
 out vec3 specularColor;
 out float shininess;
 out float blinnPhong;
+out vec2 fragTexcoord;
 
 void main()
 {
@@ -25,5 +27,6 @@ void main()
   specularColor = vertexSpecular;
   shininess = vertexShininess;
   blinnPhong = vertexBlinnPhong;
+  fragTexcoord = vertexTexcoord;
   gl_Position = projectionMatrix * viewMatrix * vec4(vertexPosition, 1.0);
 }
