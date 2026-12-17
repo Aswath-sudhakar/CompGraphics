@@ -1,3 +1,4 @@
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -335,9 +336,12 @@ private:
 GLuint compileShader(GLenum type, const std::string &path)
 {
   FILE *file = nullptr;
-  if (fopen_s(&file, path.c_str(), "rb") != 0 || !file) {
+  file = std::fopen(path.c_str(), "rb");
+
+  if (!file) {
     throw std::runtime_error("Unable to open shader: " + path);
   }
+  
   std::string source;
   char buffer[4096];
   size_t count = 0;
