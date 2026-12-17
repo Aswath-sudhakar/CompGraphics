@@ -9,9 +9,11 @@ in vec3 specularColor;
 in float shininess;
 in float blinnPhong;
 in vec2 fragTexcoord;
+in float mirror;
 
 uniform vec3 cameraPosition;
 uniform sampler2D diffuseTexture;
+uniform samplerCube environmentMap;
 
 uniform vec3 lightPositions[MAX_LIGHTS];
 uniform vec3 lightIntensities[MAX_LIGHTS];
@@ -23,6 +25,11 @@ void main()
 {
   vec3 normal = normalize(worldNormal);
   vec3 viewDirection = normalize(cameraPosition - worldPosition);
+  if (mirror > 0.5) {
+    vec3 reflectionDirection = reflect(-viewDirection, normal);
+    fragmentColor = vec4(texture(environmentMap, reflectionDirection).rgb, 1.0);
+    return;
+  }
   vec3 texelDiffuse = texture(diffuseTexture, fragTexcoord).rgb;
   vec3 surfaceDiffuse = texelDiffuse * diffuseColor;
   vec3 color = surfaceDiffuse * 0.08;

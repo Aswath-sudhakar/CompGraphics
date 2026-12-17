@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -23,8 +24,8 @@
 
 namespace {
 constexpr int kMaxLights = 8;
-constexpr int kSphereSegments = 36;
-constexpr int kSphereRings = 24;
+constexpr int kSphereSegments = 64;
+constexpr int kSphereRings = 48;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kWindowAspect = 1200.0f / 800.0f;
 
@@ -37,6 +38,7 @@ struct Vertex
   float shininess;
   float blinnPhong;
   glm::vec2 texcoord;
+  float mirror;
 };
 
 struct Material
@@ -45,6 +47,15 @@ struct Material
   glm::vec3 specular{ 0.0f };
   float shininess = 32.0f;
   float blinnPhong = 0.0f;
+  float mirror = 0.0f;
+};
+
+struct DrawRange
+{
+  size_t firstVertex;
+  size_t vertexCount;
+  bool mirrorSphere;
+  glm::vec3 center;
 };
 
 struct Camera
@@ -73,9 +84,13 @@ struct Camera
 struct RasterScene
 {
   std::vector<Vertex> vertices;
+  std::vector<DrawRange> drawRanges;
   std::vector<glm::vec3> lightPositions;
   std::vector<glm::vec3> lightIntensities;
   std::unordered_map<std::string, std::string> textures;
+  std::array<std::vector<unsigned char>, 6> environmentFacePixels;
+  size_t environmentFaceSize = 0;
+  std::string environmentMapFile;
   glm::vec3 background{ 0.04f, 0.05f, 0.08f };
   Camera camera;
   bool hasCamera = false;
@@ -103,10 +118,7 @@ public:
   void setSceneParams(const SceneParams &params) override
   {
     scene_.background = toGlm(params.bgColor);
-    if (!params.envMapFile.empty()) {
-      std::cerr << "Warning: environment maps are not supported; ignoring '"
-                << params.envMapFile << "'.\n";
-    }
+    scene_.environmentMapFile = params.envMapFile;
   }
 
   void addCamera(const std::string &, const std::string &type, const vec &position, const vec &viewDirection, float focalLength, float imagePlaneWidth) override
@@ -152,6 +164,9 @@ public:
       material.specular = toGlm(shader.specular.data);
       material.shininess = std::max(shader.phongExp, 1.0f);
       material.blinnPhong = 1.0f;
+    } else if (shader.type == "Mirror") {
+      material.diffuse = glm::vec3(1.0f);
+      material.mirror = 1.0f;
     } else {
       throw std::runtime_error("Unsupported rasterizer shader: " + shader.type);
     }
@@ -167,6 +182,8 @@ public:
     if (material == materials_.end()) {
       throw std::runtime_error("Shape '" + shape.name + "' references unknown shader '" + shape.shaderNameReference + "'.");
     }
+    const size_t firstVertex = scene_.vertices.size();
+    const bool mirrorSphere = shape.type == "sphere" && material->second.mirror > 0.5f;
     if (shape.type == "sphere") {
       addSphere(shape, material->second);
     } else if (shape.type == "triangle") {
@@ -178,6 +195,7 @@ public:
     } else {
       throw std::runtime_error("Unsupported rasterizer shape type: " + shape.type);
     }
+    scene_.drawRanges.push_back({ firstVertex, scene_.vertices.size() - firstVertex, mirrorSphere, mirrorSphere ? transformPoint(shape, toGlm(shape.center)) : glm::vec3(0.0f) });
   }
 
   void addTexture(const std::string &type, const std::string &name, const std::string &source) override
@@ -224,7 +242,7 @@ private:
     const glm::vec2 texcoords[3] = { uv0, uv1, uv2 };
     for (size_t index = 0; index < 3; ++index) {
       const glm::vec3 position = index == 0 ? p0 : (index == 1 ? p1 : p2);
-      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index] });
+      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index], material.mirror });
     }
   }
 
@@ -265,7 +283,7 @@ private:
       const glm::vec3 &point = points[index];
       const glm::vec3 position = transformPoint(shape, point);
       const glm::vec3 normal = transformNormal(shape, (point - toGlm(shape.center)) / radius);
-      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index] });
+      scene_.vertices.push_back({ position, normal, material.diffuse, material.specular, material.shininess, material.blinnPhong, texcoords[index], material.mirror });
     }
   }
 
@@ -477,6 +495,274 @@ GLuint loadTexture(const RasterScene &scene)
   return texture;
 }
 
+glm::vec3 cubeDirection(int face, float s, float t)
+{
+  const float x = 2.0f * s - 1.0f;
+  const float y = 2.0f * t - 1.0f;
+  switch (face) {
+  case 0:
+    return glm::normalize(glm::vec3(1.0f, -y, -x));
+  case 1:
+    return glm::normalize(glm::vec3(-1.0f, -y, x));
+  case 2:
+    return glm::normalize(glm::vec3(x, 1.0f, y));
+  case 3:
+    return glm::normalize(glm::vec3(x, -1.0f, -y));
+  case 4:
+    return glm::normalize(glm::vec3(x, -y, 1.0f));
+  default:
+    return glm::normalize(glm::vec3(-x, -y, -1.0f));
+  }
+}
+
+GLuint loadEnvironmentMap(RasterScene &scene)
+{
+  constexpr std::array<std::array<int, 2>, 6> faceTiles = { { { { 2, 1 } }, { { 0, 1 } }, { { 1, 0 } }, { { 1, 2 } }, { { 1, 1 } }, { { 1, 3 } } } };
+  const std::string assetDirectory = OPENGL_ASSET_DIR;
+  png::image<png::rgb_pixel> image;
+  std::string resolved;
+  bool loaded = false;
+  if (!scene.environmentMapFile.empty()) {
+    const std::string candidates[] = {
+      scene.environmentMapFile,
+      assetDirectory + "/" + scene.environmentMapFile
+    };
+    for (const std::string &candidate : candidates) {
+      try {
+        image.read(candidate);
+        resolved = candidate;
+        loaded = true;
+        break;
+      } catch (...) {
+      }
+    }
+  }
+
+  GLuint texture = 0;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+  if (loaded && image.get_width() % 3 == 0 && image.get_height() % 4 == 0 && image.get_width() / 3 == image.get_height() / 4) {
+    const size_t faceSize = image.get_width() / 3;
+    for (size_t face = 0; face < faceTiles.size(); ++face) {
+      std::vector<unsigned char> pixels(faceSize * faceSize * 3);
+      for (size_t row = 0; row < faceSize; ++row) {
+        for (size_t column = 0; column < faceSize; ++column) {
+          const png::rgb_pixel pixel = image[faceTiles[face][1] * faceSize + faceSize - row - 1]
+                                            [faceTiles[face][0] * faceSize + column];
+          const size_t offset = (row * faceSize + column) * 3;
+          pixels[offset] = pixel.red;
+          pixels[offset + 1] = pixel.green;
+          pixels[offset + 2] = pixel.blue;
+        }
+      }
+      glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + static_cast<GLenum>(face),
+        0,
+        GL_RGB8,
+        static_cast<GLsizei>(faceSize),
+        static_cast<GLsizei>(faceSize),
+        0,
+        GL_RGB,
+        GL_UNSIGNED_BYTE,
+        pixels.data());
+      scene.environmentFacePixels[face] = std::move(pixels);
+    }
+    scene.environmentFaceSize = faceSize;
+    std::cout << "Loaded vertical-cross environment map: " << resolved << "\n";
+  } else {
+    if (loaded) {
+      std::cerr << "Warning: environment map must be a 3x4 vertical-cross image; using the built-in studio environment.\n";
+    } else if (!scene.environmentMapFile.empty()) {
+      std::cerr << "Warning: unable to load environment map '" << scene.environmentMapFile
+                << "'; using the built-in studio environment.\n";
+    }
+    constexpr int faceSize = 64;
+    for (int face = 0; face < 6; ++face) {
+      std::vector<unsigned char> pixels(faceSize * faceSize * 3);
+      for (int row = 0; row < faceSize; ++row) {
+        for (int column = 0; column < faceSize; ++column) {
+          const glm::vec3 direction = cubeDirection(face,
+            (column + 0.5f) / faceSize,
+            (row + 0.5f) / faceSize);
+          (void)direction;
+          const glm::vec3 color = scene.background;
+          const size_t offset = (static_cast<size_t>(row) * faceSize + column) * 3;
+          pixels[offset] = static_cast<unsigned char>(glm::clamp(color.r, 0.0f, 1.0f) * 255.0f);
+          pixels[offset + 1] = static_cast<unsigned char>(glm::clamp(color.g, 0.0f, 1.0f) * 255.0f);
+          pixels[offset + 2] = static_cast<unsigned char>(glm::clamp(color.b, 0.0f, 1.0f) * 255.0f);
+        }
+      }
+      glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGB8, faceSize, faceSize, 0, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+      scene.environmentFacePixels[face] = std::move(pixels);
+    }
+    scene.environmentFaceSize = faceSize;
+  }
+  glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+  return texture;
+}
+
+struct ReflectionMap
+{
+  size_t drawRangeIndex;
+  GLuint texture;
+};
+
+std::vector<ReflectionMap> captureSceneReflections(
+  const RasterScene &scene,
+  GLuint program,
+  GLuint vao,
+  GLuint diffuseTexture,
+  GLuint backgroundEnvironment)
+{
+  constexpr GLsizei captureSize = 256;
+  const glm::vec3 directions[] = {
+    { 1.0f, 0.0f, 0.0f }, { -1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }
+  };
+  const glm::vec3 upDirections[] = {
+    { 0.0f, -1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, -1.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }
+  };
+  const GLenum cubeFaces[] = {
+    GL_TEXTURE_CUBE_MAP_POSITIVE_X, GL_TEXTURE_CUBE_MAP_NEGATIVE_X, GL_TEXTURE_CUBE_MAP_POSITIVE_Y, GL_TEXTURE_CUBE_MAP_NEGATIVE_Y, GL_TEXTURE_CUBE_MAP_POSITIVE_Z, GL_TEXTURE_CUBE_MAP_NEGATIVE_Z
+  };
+  GLint savedViewport[4];
+  glGetIntegerv(GL_VIEWPORT, savedViewport);
+  std::vector<unsigned char> facePixels(
+    static_cast<size_t>(captureSize) * captureSize * 3);
+
+  const GLint cameraLocation = glGetUniformLocation(program, "cameraPosition");
+  const GLint lightCountLocation = glGetUniformLocation(program, "lightCount");
+  const GLint viewMatrixLocation = glGetUniformLocation(program, "viewMatrix");
+  const GLint projectionMatrixLocation = glGetUniformLocation(program, "projectionMatrix");
+  const GLint textureLocation = glGetUniformLocation(program, "diffuseTexture");
+  const GLint environmentMapLocation = glGetUniformLocation(program, "environmentMap");
+  const glm::mat4 projection = glm::perspective(glm::radians(90.0f), 1.0f, 0.05f, 500.0f);
+  std::vector<ReflectionMap> reflectionMaps;
+  GLuint framebuffer = 0;
+  GLuint depthBuffer = 0;
+  glGenFramebuffers(1, &framebuffer);
+  glGenRenderbuffers(1, &depthBuffer);
+  glBindRenderbuffer(GL_RENDERBUFFER, depthBuffer);
+  glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, captureSize, captureSize);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+  glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depthBuffer);
+  glDrawBuffer(GL_COLOR_ATTACHMENT0);
+  glViewport(0, 0, captureSize, captureSize);
+  glUseProgram(program);
+  glUniform1i(lightCountLocation, static_cast<GLint>(scene.lightPositions.size()));
+  setVec3Array(program, "lightPositions", scene.lightPositions);
+  setVec3Array(program, "lightIntensities", scene.lightIntensities);
+  glUniform1i(textureLocation, 0);
+  glUniform1i(environmentMapLocation, 1);
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, diffuseTexture);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, backgroundEnvironment);
+  glBindVertexArray(vao);
+
+  try {
+    for (size_t rangeIndex = 0; rangeIndex < scene.drawRanges.size(); ++rangeIndex) {
+      GLuint reflectionTexture = 0;
+      if (!scene.drawRanges[rangeIndex].mirrorSphere) continue;
+      glGenTextures(1, &reflectionTexture);
+      glActiveTexture(GL_TEXTURE0);
+      glBindTexture(GL_TEXTURE_CUBE_MAP, reflectionTexture);
+      for (int face = 0; face < 6; ++face) {
+        const std::vector<unsigned char> &backgroundPixels =
+          scene.environmentFacePixels[face];
+        const GLsizei backgroundFaceSize =
+          static_cast<GLsizei>(scene.environmentFaceSize);
+        for (GLsizei row = 0; row < captureSize; ++row) {
+          const GLsizei sourceRow = row * backgroundFaceSize / captureSize;
+          for (GLsizei column = 0; column < captureSize; ++column) {
+            const GLsizei sourceColumn = column * backgroundFaceSize / captureSize;
+            const size_t sourceOffset =
+              (static_cast<size_t>(sourceRow) * backgroundFaceSize + sourceColumn) * 3;
+            const size_t targetOffset =
+              (static_cast<size_t>(row) * captureSize + column) * 3;
+            facePixels[targetOffset] = backgroundPixels[sourceOffset];
+            facePixels[targetOffset + 1] = backgroundPixels[sourceOffset + 1];
+            facePixels[targetOffset + 2] = backgroundPixels[sourceOffset + 2];
+          }
+        }
+        glTexImage2D(cubeFaces[face], 0, GL_RGB8, captureSize, captureSize, 0, GL_RGB, GL_UNSIGNED_BYTE, facePixels.data());
+      }
+      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+      reflectionMaps.push_back({ rangeIndex, reflectionTexture });
+    }
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, backgroundEnvironment);
+
+    for (int iteration = 0; iteration < 3; ++iteration) {
+      for (const ReflectionMap &targetMap : reflectionMaps) {
+        const DrawRange &mirrorRange = scene.drawRanges[targetMap.drawRangeIndex];
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_CUBE_MAP, targetMap.texture);
+        for (int face = 0; face < 6; ++face) {
+          glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, cubeFaces[face], targetMap.texture, 0);
+          if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+            throw std::runtime_error("Unable to create mirror reflection framebuffer.");
+          }
+
+          glClear(GL_DEPTH_BUFFER_BIT);
+          const glm::mat4 view = glm::lookAt(mirrorRange.center,
+            mirrorRange.center + directions[face],
+            upDirections[face]);
+          glUniformMatrix4fv(viewMatrixLocation, 1, GL_FALSE, glm::value_ptr(view));
+          glUniformMatrix4fv(projectionMatrixLocation, 1, GL_FALSE, glm::value_ptr(projection));
+          glUniform3fv(cameraLocation, 1, glm::value_ptr(mirrorRange.center));
+          for (size_t objectIndex = 0; objectIndex < scene.drawRanges.size(); ++objectIndex) {
+            if (objectIndex == targetMap.drawRangeIndex) continue;
+            const DrawRange &object = scene.drawRanges[objectIndex];
+            if (object.mirrorSphere) {
+              const auto sourceMap = std::find_if(reflectionMaps.begin(),
+                reflectionMaps.end(),
+                [objectIndex](const ReflectionMap &candidate) {
+                  return candidate.drawRangeIndex == objectIndex;
+                });
+              if (sourceMap != reflectionMaps.end()) {
+                glActiveTexture(GL_TEXTURE1);
+                glBindTexture(GL_TEXTURE_CUBE_MAP, sourceMap->texture);
+              }
+            }
+            glDrawArrays(GL_TRIANGLES, static_cast<GLint>(object.firstVertex), static_cast<GLsizei>(object.vertexCount));
+            if (object.mirrorSphere) {
+              glActiveTexture(GL_TEXTURE1);
+              glBindTexture(GL_TEXTURE_CUBE_MAP, backgroundEnvironment);
+            }
+          }
+        }
+      }
+    }
+  } catch (...) {
+    for (const ReflectionMap &reflectionMap : reflectionMaps) {
+      glDeleteTextures(1, &reflectionMap.texture);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glBindVertexArray(0);
+    glDeleteRenderbuffers(1, &depthBuffer);
+    glDeleteFramebuffers(1, &framebuffer);
+    glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    throw;
+  }
+
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glBindVertexArray(0);
+  glActiveTexture(GL_TEXTURE1);
+  glBindTexture(GL_TEXTURE_CUBE_MAP, backgroundEnvironment);
+  glDeleteRenderbuffers(1, &depthBuffer);
+  glDeleteFramebuffers(1, &framebuffer);
+  glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+  return reflectionMaps;
+}
+
 int run(const std::string &sceneFile, bool validateOnly)
 {
   RasterScene scene;
@@ -523,7 +809,8 @@ int run(const std::string &sceneFile, bool validateOnly)
   glCullFace(GL_BACK);
   glFrontFace(GL_CCW);
 
-  GLuint program = 0, vao = 0, vbo = 0, texture = 0;
+  GLuint program = 0, vao = 0, vbo = 0, texture = 0, environmentMap = 0;
+  std::vector<ReflectionMap> reflectionMaps;
   try {
     program = createProgram();
     glGenVertexArrays(1, &vao);
@@ -546,15 +833,20 @@ int run(const std::string &sceneFile, bool validateOnly)
     glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, blinnPhong)));
     glEnableVertexAttribArray(6);
     glVertexAttribPointer(6, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, texcoord)));
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<void *>(offsetof(Vertex, mirror)));
     glBindVertexArray(0);
 
     texture = loadTexture(scene);
+    environmentMap = loadEnvironmentMap(scene);
+    reflectionMaps = captureSceneReflections(scene, program, vao, texture, environmentMap);
 
     const GLint cameraLocation = glGetUniformLocation(program, "cameraPosition");
     const GLint lightCountLocation = glGetUniformLocation(program, "lightCount");
     const GLint viewMatrixLocation = glGetUniformLocation(program, "viewMatrix");
     const GLint projectionMatrixLocation = glGetUniformLocation(program, "projectionMatrix");
     const GLint textureLocation = glGetUniformLocation(program, "diffuseTexture");
+    const GLint environmentMapLocation = glGetUniformLocation(program, "environmentMap");
 
     double previousTime = glfwGetTime();
     bool screenshotWasPressed = false;
@@ -594,8 +886,21 @@ int run(const std::string &sceneFile, bool validateOnly)
       glActiveTexture(GL_TEXTURE0);
       glBindTexture(GL_TEXTURE_2D, texture);
       glUniform1i(textureLocation, 0);
+      glActiveTexture(GL_TEXTURE1);
+      glBindTexture(GL_TEXTURE_CUBE_MAP, environmentMap);
+      glUniform1i(environmentMapLocation, 1);
       glBindVertexArray(vao);
-      glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(scene.vertices.size()));
+      for (size_t rangeIndex = 0; rangeIndex < scene.drawRanges.size(); ++rangeIndex) {
+        const DrawRange &range = scene.drawRanges[rangeIndex];
+        if (range.mirrorSphere) {
+          const auto reflection = std::find_if(reflectionMaps.begin(), reflectionMaps.end(), [rangeIndex](const ReflectionMap &candidate) {
+            return candidate.drawRangeIndex == rangeIndex;
+          });
+          glBindTexture(GL_TEXTURE_CUBE_MAP,
+            reflection == reflectionMaps.end() ? environmentMap : reflection->texture);
+        }
+        glDrawArrays(GL_TRIANGLES, static_cast<GLint>(range.firstVertex), static_cast<GLsizei>(range.vertexCount));
+      }
       glBindVertexArray(0);
       const bool screenshotPressed = glfwGetKey(window, GLFW_KEY_P) == GLFW_PRESS;
       if (screenshotPressed && !screenshotWasPressed) {
@@ -621,6 +926,10 @@ int run(const std::string &sceneFile, bool validateOnly)
       glfwPollEvents();
     }
   } catch (...) {
+    for (const ReflectionMap &reflectionMap : reflectionMaps) {
+      glDeleteTextures(1, &reflectionMap.texture);
+    }
+    if (environmentMap) glDeleteTextures(1, &environmentMap);
     if (texture) glDeleteTextures(1, &texture);
     if (vbo) glDeleteBuffers(1, &vbo);
     if (vao) glDeleteVertexArrays(1, &vao);
@@ -629,6 +938,10 @@ int run(const std::string &sceneFile, bool validateOnly)
     glfwTerminate();
     throw;
   }
+  for (const ReflectionMap &reflectionMap : reflectionMaps) {
+    glDeleteTextures(1, &reflectionMap.texture);
+  }
+  if (environmentMap) glDeleteTextures(1, &environmentMap);
   if (texture) glDeleteTextures(1, &texture);
   glDeleteBuffers(1, &vbo);
   glDeleteVertexArrays(1, &vao);

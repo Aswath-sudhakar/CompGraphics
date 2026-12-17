@@ -7,6 +7,20 @@ add_executable (glfwExample
 
 target_link_libraries (glfwExample PRIVATE GLEW::GLEW)
 target_link_libraries (glfwExample PRIVATE glfw)
+find_path(TINYGLTF_INCLUDE_DIRS "tiny_gltf.h")
+if(NOT TINYGLTF_INCLUDE_DIRS)
+    message(FATAL_ERROR "tinygltf header not found")
+endif()
+target_include_directories(glfwExample PRIVATE ${TINYGLTF_INCLUDE_DIRS})
+
+add_executable(glbExample
+  glbExample.cpp
+)
+target_include_directories(glbExample PRIVATE ${TINYGLTF_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(glbExample PRIVATE
+  OPENGL_ASSET_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+target_link_libraries(glbExample PRIVATE GLEW::GLEW glfw OpenGL::GL glm::glm)
 
 if(APPLE)
     target_link_libraries(glfwExample PRIVATE

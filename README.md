@@ -52,9 +52,15 @@ Check a scene's parse and triangulation without opening a window with
 
 The scene loader accepts the JSON scene format used by `render_json`, including
 spheres (tessellated into triangles), triangles, boxes, and OBJ meshes. Materials
-can use Lambertian diffuse or Blinn-Phong specular shading. Up to eight point
-lights are supported; area lights are approximated as point lights. The GPU
-renderer does not currently implement shadows, reflections, or textures.
+can use Lambertian diffuse, Blinn-Phong specular, or environment-mapped `Mirror`
+shading. Mirror spheres capture the scene into individual cubemaps at startup,
+so nearby geometry such as the floor appears in their reflections. The
+`sceneParameters.envMapVertCross` PNG supplies the distant background when it is
+a 3-by-4 vertical-cross cubemap; otherwise a built-in studio environment is used.
+These are cubemap reflections, so they approximate nearby geometry from each
+sphere's center rather than tracing exact per-pixel reflection rays.
+Up to eight point lights are supported; area lights are approximated as point
+lights. Diffuse textures are not currently supported by the GPU renderer.
 
 ### Rasterizer camera controls
 
