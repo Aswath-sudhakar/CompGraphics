@@ -119,7 +119,8 @@ public:
   void setSceneParams(const SceneParams &params) override
   {
     scene_.background = toGlm(params.bgColor);
-    scene_.environmentMapFile = params.envMapFile;
+    // place this file in the build folder.. it's located in scenes_B/images/
+    scene_.environmentMapFile = "uffizi_cross.png";
   }
 
   void addCamera(const std::string &, const std::string &type, const vec &position, const vec &viewDirection, float focalLength, float imagePlaneWidth) override
