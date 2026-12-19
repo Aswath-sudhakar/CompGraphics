@@ -3,7 +3,7 @@
 
 #include <memory>
 #include <vector>
-#include "shape.h"
+#include "Shape.h"
 #include "bvh.h"
 
 class shape_list : public shape

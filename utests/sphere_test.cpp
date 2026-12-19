@@ -1,7 +1,7 @@
 #include <iostream>
 #include <limits>
 #include "Ray.h"
-#include "Sphere.h"
+#include "sphere.h"
 #include "Pcamera.h"
 
 void report(bool ok, const char *msg)

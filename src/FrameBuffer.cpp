@@ -1,4 +1,4 @@
-#include "vec3.h"
+#include "Vec3.h"
 #include "frame_buffer.h"
 #include "png++/png.hpp"
 #include <limits>

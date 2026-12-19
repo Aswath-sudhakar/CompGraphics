@@ -5,7 +5,7 @@
 #include <memory>
 #include <vector>
 
-#include "shape.h"
+#include "Shape.h"
 
 class bvh_node : public shape
 {

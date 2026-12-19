@@ -1,7 +1,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_approx.hpp>
 #include <cmath>
-#include "vec3.h"
+#include "Vec3.h"
 
 TEST_CASE("vec3 addition combines components correctly")
 {
